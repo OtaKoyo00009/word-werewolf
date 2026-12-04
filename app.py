@@ -75,6 +75,7 @@ def public_state(room):
             "is_host": p["player_id"] == room["host_id"],
             "connected": p["sid"] is not None,
             "voted": p["player_id"] in room["votes"],
+            "judged": p["player_id"] in room.get("judgments", {}),
         })
     return {
         "code": room["code"],
@@ -93,6 +94,18 @@ def public_state(room):
         "required_votes": len(room.get("eligible_ids") or room["players"]),
         "result": room.get("result"),
         "message": room.get("message", ""),
+        "wolf_guess": room.get("wolf_guess", ""),
+        "judgment_count": len(room.get("judgments", {})),
+        "judgment_required": sum(
+            1 for p in room["players"].values()
+        if p.get("role") == "CITIZEN"
+        ),
+        "judgment_correct": sum(
+            1 for v in room.get("judgments", {}).values() if v
+        ),
+        "judgment_incorrect": sum(
+            1 for v in room.get("judgments", {}).values() if not v
+        ),
     }
 
 def broadcast(room):
@@ -300,7 +313,8 @@ def on_create_room(data):
             "phase": "WAITING", "talk_seconds": 60, "category": "ランダム",
             "votes": {}, "timer": None, "deadline": None, "game_token": 0,
             "round": 1, "round_label": "通常投票", "eligible_ids": None,
-            "result": None, "stats_saved": False
+            "result": None, "stats_saved": False,
+            "wolf_guess": "", "judgments": {}
         }
         room["players"][player_id] = {
             "player_id": player_id, "name": name, "sid": request.sid,
@@ -446,6 +460,8 @@ def on_start_game(data):
         room["eligible_ids"] = None
         room["result"] = None
         room["stats_saved"] = False
+        room["wolf_guess"] = ""
+        room["judgments"] = {}
         room["game_token"] += 1
         room["game_id"] = f"{room['code']}-{room['game_token']}"
         for p in players:
@@ -503,17 +519,76 @@ def on_submit_vote(data):
 @socketio.on("wolf_guess")
 def on_wolf_guess(data):
     data = data or {}
-    guess = str(data.get("guess", "")).strip()
+    guess = str(data.get("guess", "")).strip()[:30]
     with lock:
         room, player = get_current_room_for_sid(request.sid)
         if not room or room["phase"] != "WOLF_GUESS":
             return emit_error("現在は最終回答できません。")
         if player["role"] != "WOLF":
             return emit_error("最終回答できるのは人狼だけです。")
-        if guess == room["citizen_word"]:
-            finish_game(room, "WOLF", "人狼が市民のお題を当てました。人狼側の逆転勝利です。")
+        if not guess:
+            return emit_error("お題を入力してください。")
+
+        room["wolf_guess"] = guess
+        room["judgments"] = {}
+        room["phase"] = "WOLF_JUDGING"
+        room["message"] = "人狼の回答を市民側で判定してください。"
+
+        broadcast(room)
+
+@socketio.on("submit_wolf_judgment")
+def on_submit_wolf_judgment(data):
+    data = data or {}
+    judgment = data.get("correct")
+
+    if not isinstance(judgment, bool):
+        return emit_error("判定内容が正しくありません。")
+
+    with lock:
+        room, player = get_current_room_for_sid(request.sid)
+
+        if not room or room["phase"] != "WOLF_JUDGING":
+            return emit_error("現在は判定できません。")
+
+        if player["role"] != "CITIZEN":
+            return emit_error("判定できるのは市民側だけです。")
+
+        if player["player_id"] in room["judgments"]:
+            return emit_error("すでに判定しています。")
+
+        room["judgments"][player["player_id"]] = judgment
+
+        citizens = [
+            p for p in room["players"].values()
+            if p.get("role") == "CITIZEN"
+        ]
+
+        correct_count = sum(
+            1 for value in room["judgments"].values() if value
+        )
+        incorrect_count = sum(
+            1 for value in room["judgments"].values() if not value
+        )
+
+        if len(room["judgments"]) >= len(citizens):
+
+            # 同数の場合も正解扱い
+            if correct_count >= incorrect_count:
+                finish_game(
+                    room,
+                    "WOLF",
+                    f"市民側の判定は正解（正解 {correct_count}・不正解 {incorrect_count}）でした。人狼側の逆転勝利です。"
+                )
+            else:
+                finish_game(
+                    room,
+                    "CITIZEN",
+                    f"市民側の判定は不正解（正解 {correct_count}・不正解 {incorrect_count}）でした。市民側の勝利です。"
+                )
+
         else:
-            finish_game(room, "CITIZEN", "人狼は市民のお題を当てられませんでした。市民側の勝利です。")
+            room["message"] = "市民側の判定を集計しています。"
+            broadcast(room)
 
 @socketio.on("rematch")
 def on_rematch():
@@ -530,6 +605,8 @@ def on_rematch():
         room["round"] = 1
         room["eligible_ids"] = None
         room["deadline"] = None
+        room["wolf_guess"] = ""
+        room["judgments"] = {}
         for p in room["players"].values():
             p["role"] = None
             p["word"] = None

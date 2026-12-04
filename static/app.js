@@ -1,6 +1,6 @@
 const socket = io();
 const $ = (id) => document.getElementById(id);
-const screens = ["homeScreen","lobbyScreen","roleScreen","discussionScreen","votingScreen","guessScreen","resultScreen","statsScreen"];
+const screens = ["homeScreen", "lobbyScreen", "roleScreen", "discussionScreen", "votingScreen", "guessScreen", "judgingScreen", "resultScreen", "statsScreen"];
 let playerId = localStorage.getItem("ww_player_id");
 if (!playerId) {
   playerId = (crypto.randomUUID ? crypto.randomUUID() : "guest-" + Math.random().toString(36).slice(2) + Date.now());
@@ -20,10 +20,10 @@ function toast(message) {
 function identity() {
   if (!playerName) {
     const entered = prompt("ゲームで使用する名前を入力してください（12文字以内）", "ゲスト");
-    playerName = (entered || "ゲスト").trim().slice(0,12) || "ゲスト";
+    playerName = (entered || "ゲスト").trim().slice(0, 12) || "ゲスト";
     localStorage.setItem("ww_player_name", playerName);
   }
-  return {player_id: playerId, name: playerName};
+  return { player_id: playerId, name: playerName };
 }
 function setConnection(ok) {
   $("connection").innerHTML = `<i style="background:${ok ? '#54d6a0' : '#ff6689'}"></i>${ok ? "接続中" : "再接続中"}`;
@@ -33,7 +33,7 @@ function updateLobby(state) {
   $("playerCount").textContent = state.players.length;
   $("playerList").innerHTML = state.players.map(p => `
     <div class="player-item">
-      <div class="avatar">${escapeHtml(p.name.slice(0,1))}</div>
+      <div class="avatar">${escapeHtml(p.name.slice(0, 1))}</div>
       <span class="player-name">${escapeHtml(p.name)}</span>
       ${p.is_host ? '<span class="host-tag">HOST</span>' : ''}
       <span class="status-dot" title="${p.connected ? '接続中' : '切断'}" style="background:${p.connected ? '#54d6a0' : '#e7a34c'}"></span>
@@ -47,7 +47,7 @@ function updateLobby(state) {
   $("hostNote").textContent = isHost ? "あなたはホストです。設定を決めてゲームを開始してください。" : `${state.host_name} さんがホストです。`;
 }
 function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 function renderDiscussion(state) {
   $("discussionPlayers").innerHTML = state.players.map(p => `<span class="player-chip">${escapeHtml(p.name)}</span>`).join("");
@@ -70,14 +70,46 @@ function renderVoting(state) {
   const alreadyVoted = state.players.find(p => p.player_id === playerId)?.voted;
   $("voteGrid").innerHTML = state.players.filter(p => p.player_id !== playerId && eligible.includes(p.player_id)).map(p => `
     <button class="vote-card" data-target="${p.player_id}" ${alreadyVoted ? "disabled" : ""}>
-      <span class="avatar">${escapeHtml(p.name.slice(0,1))}</span>
+      <span class="avatar">${escapeHtml(p.name.slice(0, 1))}</span>
       <strong>${escapeHtml(p.name)}</strong>
       <small>${alreadyVoted ? "投票済み" : "この人に投票"}</small>
     </button>`).join("");
   document.querySelectorAll(".vote-card").forEach(btn => btn.addEventListener("click", () => {
-    if (confirm("このプレイヤーに投票しますか？")) socket.emit("submit_vote", {target_id: btn.dataset.target});
+    if (confirm("このプレイヤーに投票しますか？")) socket.emit("submit_vote", { target_id: btn.dataset.target });
   }));
   if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+}
+function renderJudging(state) {
+  $("wolfAnswerDisplay").textContent =
+    state.wolf_guess || "（回答なし）";
+
+  $("judgmentProgress").textContent =
+    `判定済み ${state.judgment_count} / ${state.judgment_required} 人`;
+
+  $("judgmentTally").textContent =
+    `正解 ${state.judgment_correct} ／ 不正解 ${state.judgment_incorrect}`;
+
+  const isCitizen = myRole === "CITIZEN";
+  const me = state.players.find(p => p.player_id === playerId);
+  const alreadyJudged = !!me?.judged;
+
+  $("citizenJudgmentControls").classList.toggle(
+    "hidden",
+    !isCitizen || alreadyJudged
+  );
+
+  $("judgmentWaiting").classList.toggle(
+    "hidden",
+    isCitizen && !alreadyJudged
+  );
+
+  if (isCitizen && alreadyJudged) {
+    $("judgmentWaiting").textContent =
+      "判定済みです。他の市民の判定を待っています。";
+  } else if (!isCitizen) {
+    $("judgmentWaiting").textContent =
+      "市民側が回答を判定しています。しばらくお待ちください。";
+  }
 }
 function renderResult(result) {
   lastResult = result;
@@ -99,25 +131,33 @@ function handleState(state) {
   else if (state.phase === "ROLE_REVEAL") {
     showScreen("roleScreen");
     $("readyButton").disabled = false;
+    $("submitGuessButton").disabled = false;
+    $("wolfGuessInput").value = "";
   } else if (state.phase === "DISCUSSION") { showScreen("discussionScreen"); renderDiscussion(state); }
   else if (state.phase === "VOTING" || state.phase === "TIE_VOTING") { showScreen("votingScreen"); renderVoting(state); }
   else if (state.phase === "WOLF_GUESS") {
     showScreen(myRole === "WOLF" ? "guessScreen" : "discussionScreen");
     if (myRole !== "WOLF") $("discussionPlayers").innerHTML = '<span class="player-chip">人狼が最終回答を考えています...</span>';
-  } else if (state.phase === "FINISHED" && state.result) { renderResult(state.result); showScreen("resultScreen"); }
-  if (state.phase === "ROLE_REVEAL" && state.ready_ids) {}
+  } else if (state.phase === "WOLF_JUDGING") {
+    showScreen("judgingScreen");
+    renderJudging(state);
+  } else if (state.phase === "FINISHED" && state.result) {
+    renderResult(state.result);
+    showScreen("resultScreen");
+  }
+  if (state.phase === "ROLE_REVEAL" && state.ready_ids) { }
 }
 socket.on("connect", () => setConnection(true));
 socket.on("disconnect", () => setConnection(false));
 socket.on("name_changed", data => {
-    toast(`名前を「${data.name}」に変更しました。`);
+  toast(`名前を「${data.name}」に変更しました。`);
 });
 socket.on("error_message", data => toast(data.message || "エラーが発生しました。"));
 socket.on("room_created", data => { roomCode = data.code; toast("ルームを作成しました。"); });
 socket.on("joined_room", data => { roomCode = data.code; toast("ルームに参加しました。"); });
 socket.on("state", handleState);
 socket.on("private_role", data => {
-  myRole = data.role; 
+  myRole = data.role;
   myWord = data.word;
 
   $("roleCard").className = "role-card";
@@ -134,33 +174,33 @@ socket.on("personal_result", data => {
 });
 
 $("changeNameButton").addEventListener("click", () => {
-    const entered = prompt(
-        "新しい名前を入力してください（12文字以内）",
-        playerName || "ゲスト"
-    );
+  const entered = prompt(
+    "新しい名前を入力してください（12文字以内）",
+    playerName || "ゲスト"
+  );
 
-    if (entered === null) return;
+  if (entered === null) return;
 
-    const newName = entered.trim().slice(0, 12);
-    if (!newName) return toast("名前を入力してください。");
+  const newName = entered.trim().slice(0, 12);
+  if (!newName) return toast("名前を入力してください。");
 
-    playerName = newName;
-    localStorage.setItem("ww_player_name", playerName);
+  playerName = newName;
+  localStorage.setItem("ww_player_name", playerName);
 
-    if (roomCode) {
-        socket.emit("change_name", {name: playerName});
-    } else {
-        toast(`名前を「${playerName}」に変更しました。`);
-    }
+  if (roomCode) {
+    socket.emit("change_name", { name: playerName });
+  } else {
+    toast(`名前を「${playerName}」に変更しました。`);
+  }
 });
 $("createRoomButton").addEventListener("click", () => socket.emit("create_room", identity()));
 $("showJoinButton").addEventListener("click", () => $("joinPanel").classList.toggle("hidden"));
 $("joinRoomButton").addEventListener("click", () => {
   const code = $("joinCode").value.trim().toUpperCase();
   if (code.length !== 5) return toast("5文字のルームコードを入力してください。");
-  socket.emit("join_room", {...identity(), code});
+  socket.emit("join_room", { ...identity(), code });
 });
-$("joinCode").addEventListener("input", e => e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,"").slice(0,5));
+$("joinCode").addEventListener("input", e => e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5));
 $("copyCodeButton").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(roomCode || $("roomCode").textContent); toast("ルームコードをコピーしました。"); }
   catch { toast("コードを選択してコピーしてください。"); }
@@ -171,10 +211,26 @@ $("startGameButton").addEventListener("click", () => socket.emit("start_game", {
 $("readyButton").addEventListener("click", () => {
   $("readyButton").disabled = true; socket.emit("ready");
 });
+$("judgeCorrectButton").addEventListener("click", () => {
+  socket.emit("submit_wolf_judgment", { correct: true });
+  $("citizenJudgmentControls").classList.add("hidden");
+  $("judgmentWaiting").classList.remove("hidden");
+  $("judgmentWaiting").textContent =
+    "正解と判定しました。他の市民の判定を待っています。";
+});
+
+$("judgeIncorrectButton").addEventListener("click", () => {
+  socket.emit("submit_wolf_judgment", { correct: false });
+  $("citizenJudgmentControls").classList.add("hidden");
+  $("judgmentWaiting").classList.remove("hidden");
+  $("judgmentWaiting").textContent =
+    "不正解と判定しました。他の市民の判定を待っています。";
+});
 $("submitGuessButton").addEventListener("click", () => {
   const guess = $("wolfGuessInput").value.trim();
   if (!guess) return toast("お題を入力してください。");
-  socket.emit("wolf_guess", {guess});
+  $("submitGuessButton").disabled = true;
+  socket.emit("wolf_guess", { guess });
 });
 $("rematchButton").addEventListener("click", () => socket.emit("rematch"));
 $("backLobbyButton").addEventListener("click", () => {
@@ -185,17 +241,17 @@ $("leaveRoomButton").addEventListener("click", () => {
 });
 $("profileButton").addEventListener("click", () => {
   previousScreen = document.querySelector(".screen.active")?.id || "homeScreen";
-  socket.emit("get_stats", {player_id: playerId}); socket.emit("get_ranking"); showScreen("statsScreen");
+  socket.emit("get_stats", { player_id: playerId }); socket.emit("get_ranking"); showScreen("statsScreen");
 });
 $("closeStatsButton").addEventListener("click", () => showScreen(previousScreen));
 $("brandHome").addEventListener("click", e => { e.preventDefault(); if (!roomCode) showScreen("homeScreen"); else showScreen("lobbyScreen"); });
 socket.on("stats_data", data => {
   const cards = [
-    ["対戦数",data.games],["勝利数",data.wins],["勝率",`${data.win_rate}%`],["ポイント",data.points],
-    ["市民勝率",`${data.citizen_rate}%`],["人狼勝率",`${data.wolf_rate}%`]
+    ["対戦数", data.games], ["勝利数", data.wins], ["勝率", `${data.win_rate}%`], ["ポイント", data.points],
+    ["市民勝率", `${data.citizen_rate}%`], ["人狼勝率", `${data.wolf_rate}%`]
   ];
   $("statsGrid").innerHTML = cards.map(c => `<div class="stat-card"><strong>${c[1]}</strong><span>${c[0]}</span></div>`).join("");
 });
 socket.on("ranking_data", rows => {
-  $("rankingList").innerHTML = rows.length ? rows.map((r,i) => `<div class="rank-row"><span class="rank-no">#${i+1}</span><strong>${escapeHtml(r.display_name)}</strong><span class="rank-points">${r.points} pt</span><span class="rank-rate">${r.win_rate}%</span></div>`).join("") : '<p class="muted">まだランキングデータがありません。</p>';
+  $("rankingList").innerHTML = rows.length ? rows.map((r, i) => `<div class="rank-row"><span class="rank-no">#${i + 1}</span><strong>${escapeHtml(r.display_name)}</strong><span class="rank-points">${r.points} pt</span><span class="rank-rate">${r.win_rate}%</span></div>`).join("") : '<p class="muted">まだランキングデータがありません。</p>';
 });

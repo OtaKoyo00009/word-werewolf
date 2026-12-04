@@ -122,6 +122,40 @@
         </div>
       </section>
 
+      <section id="judgingScreen" class="screen centered-screen">
+        <div class="eyebrow">CITIZEN JUDGMENT</div>
+        <h2>人狼の回答を判定</h2>
+        <p class="muted">
+          人狼が入力したお題を確認し、正解か不正解かを判定してください。
+        </p>
+
+        <div class="guess-panel">
+          <label>人狼の回答</label>
+          <div id="wolfAnswerDisplay" class="role-word">---</div>
+
+          <div id="judgmentTally" class="muted">
+            正解 0 ／ 不正解 0
+          </div>
+
+          <div id="judgmentProgress" class="muted">
+            判定済み 0 / 0 人
+          </div>
+
+          <div id="citizenJudgmentControls">
+            <button class="primary full" id="judgeCorrectButton">
+              正解
+            </button>
+            <button class="danger-button full" id="judgeIncorrectButton">
+              不正解
+            </button>
+          </div>
+
+          <p id="judgmentWaiting" class="muted hidden">
+            市民側が回答を判定しています。しばらくお待ちください。
+          </p>
+        </div>
+      </section>
+
       <section id="resultScreen" class="screen">
         <div class="result-hero" id="resultHero">
           <div class="eyebrow">GAME RESULT</div><h2 id="resultTitle">市民側の勝利</h2><p id="resultReason"></p>
